@@ -45,26 +45,26 @@ template <typename Node>
 std::pair<void*, Node*> create_raw_with_node(
     Arena& arena, std::size_t size,
     std::size_t align) noexcept(cbu::kMemoryNoExcept) {
-  // The object ends at the node, so the deleter can derive its address by
-  // subtracting its size from the node address.  If alignof(T) is smaller than
-  // alignof(Node), put the necessary padding before the object (rather than
-  // between the object and the node).  This keeps both the object and the node
-  // suitably aligned without storing the object address in the node.
-  align = std::max(align, alignof(Node));
+  // The node immediately precedes the object.  If the object needs stronger
+  // alignment than the node, place padding before the node so that the object
+  // starts at a suitably aligned address.
+  std::size_t padding = 0;
+  if (align > alignof(Node)) {
+    padding = (align - sizeof(Node) % align) % align;
+  } else {
+    align = alignof(Node);
+  }
+
   if constexpr (kCheckArenaArguments) {
-    if (size > std::size_t(-1) - (align - 1) ||
-        size > std::size_t(-1) - sizeof(Node)) {
+    if (size > std::size_t(-1) - sizeof(Node) - padding) {
       throw std::bad_alloc();
     }
   }
-  std::size_t end = cbu::pow2_ceil(size, align);
-  if constexpr (kCheckArenaArguments) {
-    if (end > std::size_t(-1) - sizeof(Node)) throw std::bad_alloc();
-  }
-  std::byte* memory =
-      static_cast<std::byte*>(arena.CreateRaw(end + sizeof(Node), align));
-  std::byte* object = memory + (end - size);
-  return {object, reinterpret_cast<Node*>(object + size)};
+
+  std::byte* node = static_cast<std::byte*>(
+      arena.CreateRaw(padding + sizeof(Node) + size, align));
+  std::byte* object = node + padding + sizeof(Node);
+  return {object, reinterpret_cast<Node*>(node + padding)};
 }
 
 }  // namespace

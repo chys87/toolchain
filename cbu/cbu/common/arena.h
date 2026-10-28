@@ -161,12 +161,11 @@ class ArenaDeleter<T> {
     while (arena_detail::ArenaDeleterNode* node = head_) {
       auto* next = node->next;
       head_ = next;
-      std::byte* object = reinterpret_cast<std::byte*>(node) - sizeof(T);
+      std::byte* node_bytes = reinterpret_cast<std::byte*>(node);
+      std::byte* object = node_bytes + sizeof(arena_detail::ArenaDeleterNode);
       if constexpr (std::is_bounded_array_v<T>) {
         using U = std::remove_extent_t<T>;
-        U* array = reinterpret_cast<U*>(object);
-        U* p = array + std::extent_v<T>;
-        while (p != array) std::destroy_at(--p);
+        std::destroy_n(reinterpret_cast<U*>(object), std::extent_v<T>);
       } else {
         std::destroy_at(reinterpret_cast<T*>(object));
       }
@@ -199,12 +198,10 @@ class ArenaDeleter<T[]> {
       auto* next = node->next;
       head_ = next;
       std::size_t size = node->size;
-      std::byte* p = reinterpret_cast<std::byte*>(node);
-      while (size != 0) {
-        p -= sizeof(element_type);
-        std::destroy_at(reinterpret_cast<element_type*>(p));
-        --size;
-      }
+      auto* object = reinterpret_cast<element_type*>(
+          reinterpret_cast<std::byte*>(node) +
+          sizeof(arena_detail::ArenaDeleterArrayNode));
+      std::destroy_n(object, size);
     }
   }
 
@@ -212,7 +209,6 @@ class ArenaDeleter<T[]> {
   void register_node(arena_detail::ArenaDeleterArrayNode* node,
                      std::size_t size) noexcept {
     head_ = ::new (node) arena_detail::ArenaDeleterArrayNode{head_, size};
-    head_ = node;
   }
 
   arena_detail::ArenaDeleterArrayNode* head_ = nullptr;
@@ -364,7 +360,7 @@ class Arena {
           std::construct_at(p + i, *(array + i));
         }
       } catch (...) {
-        while (constructed != 0) std::destroy_at(p + --constructed);
+        std::destroy_n(p, constructed);
         throw;
       }
     }
@@ -410,8 +406,8 @@ class Arena {
 
   // Return is a no-op unless the returned memory is the whole or tail part of
   // the last allocation.
-  // Deleter-backed allocations have a node after the object and therefore are
-  // never eligible for Return.
+  // Deleter-backed allocations include a deleter node and therefore are never
+  // eligible for Return.
   void Return(void* ptr, std::size_t n) noexcept;
 
   std::string_view PushString(const void* data,
@@ -476,10 +472,8 @@ class Arena {
  private:
   union Node;
 
-  // Allocate an object and a trailing deleter node together.  The node is
-  // placed exactly after the object, so the deleter can derive the object
-  // address from the node address.  If necessary, padding is placed before
-  // the object to align both the object and its trailing node.
+  // Allocate a deleter node immediately before the object.  Padding, if
+  // necessary for a stronger object alignment, precedes the node.
   std::pair<void*, arena_detail::ArenaDeleterNode*> CreateRawWithNode(
       std::size_t size, std::size_t align) CBU_MEMORY_NOEXCEPT;
   std::pair<void*, arena_detail::ArenaDeleterArrayNode*> CreateRawWithArrayNode(

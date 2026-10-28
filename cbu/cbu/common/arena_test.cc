@@ -79,23 +79,25 @@ struct StringViewCompatBuilder {
 };
 
 struct alignas(kArenaMaxAlign) MaxAlignedDestructor {
-  ~MaxAlignedDestructor() noexcept {}
+  static inline std::vector<MaxAlignedDestructor*> destroyed;
+
+  ~MaxAlignedDestructor() noexcept { destroyed.push_back(this); }
 };
 
 struct LargeOddSizedDestructor {
   char data[10001];
 
-  ~LargeOddSizedDestructor() noexcept { ++destructors; }
+  static inline std::vector<LargeOddSizedDestructor*> destroyed;
 
-  static inline int destructors = 0;
+  ~LargeOddSizedDestructor() noexcept { destroyed.push_back(this); }
 };
 
 struct UnderAlignedDestructor {
   char data[3];
 
-  ~UnderAlignedDestructor() noexcept { ++destructors; }
+  static inline std::vector<UnderAlignedDestructor*> destroyed;
 
-  static inline int destructors = 0;
+  ~UnderAlignedDestructor() noexcept { destroyed.push_back(this); }
 };
 
 }  // namespace
@@ -233,7 +235,7 @@ TEST(ArenaTest, ScalarDeleterDestructsInReverseOrder) {
   EXPECT_EQ((std::vector{3, 2, 1}), log);
 }
 
-TEST(ArenaTest, ArrayDeleterDestructsElementsBackward) {
+TEST(ArenaTest, ArrayDeleterUsesDestroyN) {
   std::vector<int> log;
   {
     Arena arena;
@@ -248,7 +250,7 @@ TEST(ArenaTest, ArrayDeleterDestructsElementsBackward) {
     DestructorLog* q = arena.Create<DestructorLog[2]>(bounded_deleter);
     for (int i = 0; i < 2; ++i) std::construct_at(q + i, 10 + i, &log);
   }
-  EXPECT_EQ((std::vector{11, 10, 2, 1, 0}), log);
+  EXPECT_EQ((std::vector{10, 11, 0, 1, 2}), log);
 }
 
 TEST(ArenaTest, ArrayDeleterSupportsMultidimensionalArrays) {
@@ -270,7 +272,7 @@ TEST(ArenaTest, ArrayDeleterSupportsMultidimensionalArrays) {
         std::construct_at(q[i] + j, 10 + 2 * i + j, &log);
     }
   }
-  EXPECT_EQ((std::vector{12, 13, 10, 11, 2, 3, 0, 1}), log);
+  EXPECT_EQ((std::vector{10, 11, 12, 13, 0, 1, 2, 3}), log);
 }
 
 TEST(ArenaTest, TemplateArgumentsMustBeRaw) {
@@ -332,7 +334,7 @@ TEST(ArenaTest, ArrayCopyRegistersDestructor) {
     source.clear();
     log.clear();
   }
-  EXPECT_EQ((std::vector{2, 1}), log);
+  EXPECT_EQ((std::vector{1, 2}), log);
 }
 
 TEST(ArenaTest, ArrayCopyDestroysConstructedElementsOnException) {
@@ -355,47 +357,148 @@ TEST(ArenaTest, ArrayCopyDestroysConstructedElementsOnException) {
 }
 
 TEST(ArenaTest, DeleterNodesRespectAlignment) {
-  std::vector<int> log;
+  MaxAlignedDestructor::destroyed.clear();
+  MaxAlignedDestructor* p;
+  MaxAlignedDestructor* q;
   {
     Arena arena;
     ArenaDeleter<MaxAlignedDestructor> scalar_deleter;
-    MaxAlignedDestructor* p =
-        arena.Create<MaxAlignedDestructor>(scalar_deleter);
+    p = arena.Create<MaxAlignedDestructor>(scalar_deleter);
     EXPECT_EQ(
         0, reinterpret_cast<std::uintptr_t>(p) % alignof(MaxAlignedDestructor));
 
     ArenaDeleter<MaxAlignedDestructor[]> array_deleter;
-    MaxAlignedDestructor* q = arena.Create<MaxAlignedDestructor[]>(
-        3, alignof(MaxAlignedDestructor), array_deleter);
+    q = arena.Create<MaxAlignedDestructor[]>(3, alignof(MaxAlignedDestructor),
+                                             array_deleter);
     EXPECT_EQ(
         0, reinterpret_cast<std::uintptr_t>(q) % alignof(MaxAlignedDestructor));
   }
+  EXPECT_EQ((std::vector{q, q + 1, q + 2, p}), MaxAlignedDestructor::destroyed);
 }
 
-TEST(ArenaTest, DeleterNodesMayRequirePaddingAndLargeNodes) {
-  LargeOddSizedDestructor::destructors = 0;
+TEST(ArenaTest, DeleterSupportsZeroLengthAndLargeArrays) {
+  LargeOddSizedDestructor::destroyed.clear();
+  LargeOddSizedDestructor* p;
   {
     Arena arena;
     ArenaDeleter<LargeOddSizedDestructor[]> deleter;
     (void)arena.Create<LargeOddSizedDestructor[]>(0, deleter);
-    LargeOddSizedDestructor* p =
-        arena.Create<LargeOddSizedDestructor[]>(2, deleter);
+    p = arena.Create<LargeOddSizedDestructor[]>(2, deleter);
     std::construct_at(p);
     std::construct_at(p + 1);
   }
-  EXPECT_EQ(2, LargeOddSizedDestructor::destructors);
+  EXPECT_EQ((std::vector{p, p + 1}), LargeOddSizedDestructor::destroyed);
 }
 
-TEST(ArenaTest, DeleterNodeFollowsUnderAlignedObject) {
-  UnderAlignedDestructor::destructors = 0;
+TEST(ArenaTest, DeleterNodePrecedesUnderAlignedObject) {
+  UnderAlignedDestructor::destroyed.clear();
   static_assert(alignof(UnderAlignedDestructor) == 1);
+  static_assert(alignof(UnderAlignedDestructor) <
+                alignof(arena_detail::ArenaDeleterNode));
+  UnderAlignedDestructor* p;
   {
     Arena arena;
+    (void)arena.Create<char[]>(1);
+
     ArenaDeleter<UnderAlignedDestructor> deleter;
-    UnderAlignedDestructor* p = arena.Create<UnderAlignedDestructor>(deleter);
+    p = arena.Create<UnderAlignedDestructor>(deleter);
     std::construct_at(p);
+
+    char* tail = arena.Create<char[]>(1);
+    EXPECT_EQ(
+        reinterpret_cast<std::uintptr_t>(tail),
+        reinterpret_cast<std::uintptr_t>(p) + sizeof(UnderAlignedDestructor));
   }
-  EXPECT_EQ(1, UnderAlignedDestructor::destructors);
+  EXPECT_EQ((std::vector{p}), UnderAlignedDestructor::destroyed);
+}
+
+TEST(ArenaTest, DeleterArrayNodePrecedesUnderAlignedElements) {
+  UnderAlignedDestructor::destroyed.clear();
+  static_assert(alignof(UnderAlignedDestructor) <
+                alignof(arena_detail::ArenaDeleterArrayNode));
+  UnderAlignedDestructor* p;
+  UnderAlignedDestructor* bounded;
+  {
+    Arena arena;
+    ArenaDeleter<UnderAlignedDestructor[]> deleter;
+    p = arena.Create<UnderAlignedDestructor[]>(3, deleter);
+    std::construct_at(p);
+    std::construct_at(p + 1);
+    std::construct_at(p + 2);
+
+    char* tail = arena.Create<char[]>(1);
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(tail),
+              reinterpret_cast<std::uintptr_t>(p + 3));
+
+    ArenaDeleter<UnderAlignedDestructor[2]> bounded_deleter;
+    bounded = arena.Create<UnderAlignedDestructor[2]>(bounded_deleter);
+    std::construct_at(bounded);
+    std::construct_at(bounded + 1);
+
+    char* bounded_tail = arena.Create<char[]>(1);
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(bounded_tail),
+              reinterpret_cast<std::uintptr_t>(bounded + 2));
+  }
+  EXPECT_EQ((std::vector{bounded, bounded + 1, p, p + 1, p + 2}),
+            UnderAlignedDestructor::destroyed);
+}
+
+TEST(ArenaTest, ExplicitlyAlignedUnderAlignedArrayKeepsRequestedAlignment) {
+  UnderAlignedDestructor::destroyed.clear();
+  UnderAlignedDestructor* low;
+  UnderAlignedDestructor* aligned;
+  {
+    Arena arena;
+    ArenaDeleter<UnderAlignedDestructor[]> deleter;
+    low = arena.Create<UnderAlignedDestructor[]>(
+        2, alignof(UnderAlignedDestructor), deleter);
+    std::construct_at(low);
+    std::construct_at(low + 1);
+
+    aligned =
+        arena.Create<UnderAlignedDestructor[]>(2, kArenaMaxAlign, deleter);
+    std::construct_at(aligned);
+    std::construct_at(aligned + 1);
+    EXPECT_EQ(0, reinterpret_cast<std::uintptr_t>(aligned) % kArenaMaxAlign);
+  }
+  EXPECT_EQ((std::vector{aligned, aligned + 1, low, low + 1}),
+            UnderAlignedDestructor::destroyed);
+}
+
+TEST(ArenaTest, DeleterNodePrecedesStronglyAlignedObject) {
+  MaxAlignedDestructor::destroyed.clear();
+  MaxAlignedDestructor* p;
+  {
+    Arena arena;
+    (void)arena.Create<char[]>(512);
+
+    ArenaDeleter<MaxAlignedDestructor> deleter;
+    p = arena.Create<MaxAlignedDestructor>(deleter);
+
+    char* tail = arena.Create<char[]>(1);
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(tail),
+              reinterpret_cast<std::uintptr_t>(p + 1));
+  }
+  EXPECT_EQ((std::vector{p}), MaxAlignedDestructor::destroyed);
+}
+
+TEST(ArenaTest, DeleterNodePrecedesStronglyAlignedElements) {
+  MaxAlignedDestructor::destroyed.clear();
+  MaxAlignedDestructor* p;
+  {
+    Arena arena;
+    (void)arena.Create<char[]>(512);
+
+    ArenaDeleter<MaxAlignedDestructor[]> deleter;
+    p = arena.Create<MaxAlignedDestructor[]>(2, deleter);
+    std::construct_at(p);
+    std::construct_at(p + 1);
+
+    char* tail = arena.Create<char[]>(1);
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(tail),
+              reinterpret_cast<std::uintptr_t>(p + 2));
+  }
+  EXPECT_EQ((std::vector{p, p + 1}), MaxAlignedDestructor::destroyed);
 }
 
 }  // namespace cbu
