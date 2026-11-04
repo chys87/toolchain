@@ -41,26 +41,54 @@ import sys
 import subprocess
 import os
 
-_pattern = re.compile(r'\] *([^ ]*) +(\w+) +[0-9a-f]+ +[0-9a-f]+' +
-                      r' +([0-9a-f]+) +[^ ]+ +([A-Z]*)')
+_pattern = re.compile(r'^\s*\[\s*[0-9]+\]\s+(\S+)\s+(\S+)\s+'
+                      r'[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)\s+\S+\s+'
+                      r'([A-Za-z]*)\s+', re.MULTILINE)
 
 
 _col_names = ['text', 'ehframe', 'data', 'rodata', 'bss',
-              'others', 'total', 'file']
+              'sym', 'link', 'others', 'total', 'file']
 
 I_TEXT = 0
 I_EHFRAME = 1
 I_DATA = 2
 I_RODATA = 3
 I_BSS = 4
-I_OTHERS = 5
-I_TOTAL = 6
+I_SYM = 5
+I_LINK = 6
+I_OTHERS = 7
+I_TOTAL = 8
 
-I_FILE = 7
+I_FILE = 9
 
-I_COUNT = 8
+I_COUNT = 10
 
 assert(len(_col_names) == I_COUNT)
+
+
+def _classify(name, typ, flags):
+    if name in ('.symtab', '.symtab_shndx', '.strtab',
+                '.dynsym', '.dynstr'):
+        return I_SYM
+    if (name.startswith(('.rela.', '.relr.', '.rel.')) or
+            name.startswith('.gnu.') or name == '.dynamic'):
+        return I_LINK
+    if (name.startswith('.eh_frame') or
+            name.startswith('.gcc_except_table')):
+        return I_EHFRAME
+    if name.startswith('.rodata'):
+        return I_RODATA
+    if 'X' in flags:
+        return I_TEXT
+    if 'W' in flags or 'T' in flags:
+        if typ == 'NOBITS':
+            return I_BSS
+        if typ in ('PROGBITS', 'INIT_ARRAY', 'FINI_ARRAY',
+                   'PREINIT_ARRAY'):
+            return I_DATA
+    elif 'A' in flags and typ == 'PROGBITS':
+        return I_RODATA
+    return I_OTHERS
 
 
 def detailed_size(file):
@@ -68,28 +96,11 @@ def detailed_size(file):
 
     env = os.environ.copy()
     env['LC_ALL'] = 'C'
-    readelf = subprocess.check_output(['readelf', '-S', file], env=env)
+    readelf = subprocess.check_output(['readelf', '-SW', file], env=env)
     readelf = readelf.decode('ascii')
-    readelf = readelf.replace('\n', ' ')
-    for line in _pattern.findall(readelf):
-        Name, Type, Size, Flag = line
+    for Name, Type, Size, Flag in _pattern.findall(readelf):
         Size = int(Size, 16)
-        if Flag == 'AX':
-            data[I_TEXT] += Size
-        elif Flag == 'WA' and Type in ('PROGBITS', 'INIT_ARRAY',
-                                       'FINI_ARRAY', 'PREINIT_ARRAY'):
-            data[I_DATA] += Size
-        elif Flag == 'WA' and Type == 'NOBITS':
-            data[I_BSS] += Size
-        elif (Name.startswith('.eh_frame') or
-              Name.startswith('.gcc_except_table')):  # .eh_frame etc.
-            data[I_EHFRAME] += Size
-        elif Flag == 'A' and Type == 'PROGBITS':
-            data[I_RODATA] += Size
-        elif Name.startswith('.rodata'):  # .rodata.str1 etc.
-            data[I_RODATA] += Size
-        else:
-            data[I_OTHERS] += Size
+        data[_classify(Name, Type, Flag)] += Size
     data[I_TOTAL] = sum(data)
     data[I_FILE] = os.stat(file).st_size
     return data
