@@ -27,9 +27,12 @@
  */
 
 #include "cbu/sys/low_level_mutex.h"
+
 #include <sched.h>
 #include <linux/futex.h>
+
 #include <atomic>
+
 #include "cbu/fsyscall/fsyscall.h"
 
 namespace cbu {
@@ -37,18 +40,22 @@ namespace cbu {
 #ifndef CBU_SINGLE_THREADED
 void LowLevelMutex::wait(int c) noexcept {
   for (;;) {
-    if ((c == 2) || ({
-          uint32_t copy_a = 1;
-          !std::atomic_ref(v_).compare_exchange_weak(
-              copy_a, 2, std::memory_order_relaxed, std::memory_order_relaxed);})) {
+    if (c == 2) {
       fsys_futex4(&v_, FUTEX_WAIT_PRIVATE, 2, 0);
+    } else {
+      uint32_t copy = 1;
+      if (std::atomic_ref(v_).compare_exchange_strong(
+              copy, 2, std::memory_order_relaxed, std::memory_order_relaxed) ||
+          copy == 2) {
+        fsys_futex4(&v_, FUTEX_WAIT_PRIVATE, 2, 0);
+      }
     }
 
-    uint32_t copy_b = 0;
-    if (std::atomic_ref(v_).compare_exchange_weak(
-          copy_b, 2, std::memory_order_acquire, std::memory_order_relaxed))
+    uint32_t copy = 0;
+    if (std::atomic_ref(v_).compare_exchange_strong(
+            copy, 2, std::memory_order_acquire, std::memory_order_relaxed))
       break;
-    c = copy_b;
+    c = copy;
   }
 }
 
@@ -65,4 +72,4 @@ void LowLevelMutex::yield() noexcept {
 #endif
 }
 
-} // namespace cbu
+}  // namespace cbu

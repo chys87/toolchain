@@ -32,6 +32,12 @@
 #define FUTEX_WAKE_PRIVATE 0x81
 #define FUTEX_WAIT_PRIVATE 0x80
 
+#if defined __CET__ && (__CET__ & 1)
+#  define CBU_MUTEX_X86_ENDBR endbr64
+#else
+#  define CBU_MUTEX_X86_ENDBR
+#endif
+
     .section .text.mutex_asm,"ax",@progbits
     .align 16
     .globl cbu_mutex_unlock_wake_asm
@@ -40,6 +46,7 @@
     //; Input: RDI (ptr); R8 (ret)
     //; Output: RAX/RCX/RDX/RSI/R11 = garbage. RDI/R8 preserved
 cbu_mutex_unlock_wake_asm:
+    CBU_MUTEX_X86_ENDBR
     xorl    %ecx, %ecx
     movl    $FUTEX_WAKE_PRIVATE, %esi
     movl    $1, %edx
@@ -58,6 +65,7 @@ cbu_mutex_unlock_wake_asm:
     //; Input: EAX (c); RDI (ptr); R8 (ret)
     //; Output: RAX/RCX/RDX/RSI/R10/R11 = garbage. RDI/R8 preserved
 cbu_mutex_lock_wait_asm:
+    CBU_MUTEX_X86_ENDBR
     # More than one threads are waiting. Don't bother to spin.
     cmpb    $2, %al
     jae     4f
@@ -94,6 +102,102 @@ cbu_mutex_lock_wait_asm:
     ud2
 
 
-#endif // __x86_64__
+#elif defined __aarch64__ && defined __ARM_FEATURE_ATOMICS
+
+#include <asm/unistd.h>
+#define FUTEX_WAKE_PRIVATE 0x81
+#define FUTEX_WAIT_PRIVATE 0x80
+
+#if defined __ARM_FEATURE_BTI_DEFAULT && __ARM_FEATURE_BTI_DEFAULT
+#  define CBU_MUTEX_AARCH64_BTI_JC bti jc
+#else
+#  define CBU_MUTEX_AARCH64_BTI_JC
+#endif
+
+    .section .text.mutex_asm,"ax",%progbits
+    .p2align 4
+    .globl cbu_mutex_unlock_wake_asm
+
+    // This "function" preserves caller-saved registers other than x1, x16,
+    // and x17. Input: x16 (ptr); x17 (ret).
+cbu_mutex_unlock_wake_asm:
+    CBU_MUTEX_AARCH64_BTI_JC
+    stp     x0, x2, [sp, #-32]!
+    str     x8, [sp, #16]
+    mov     x0, x16
+    mov     w1, #FUTEX_WAKE_PRIVATE
+    mov     w2, #1
+    mov     w8, #__NR_futex
+    svc     #0
+    ldr     x8, [sp, #16]
+    ldp     x0, x2, [sp], #32
+    br      x17
+
+
+    .p2align 4
+    .globl cbu_mutex_lock_wait_asm
+
+    // This "function" preserves caller-saved registers other than x1, x2,
+    // x16, and x17. Input: w1 (state); x16 (ptr); x17 (ret).
+cbu_mutex_lock_wait_asm:
+    CBU_MUTEX_AARCH64_BTI_JC
+    stp     x0, x3, [sp, #-32]!
+    str     x8, [sp, #16]
+    mov     w2, w1
+
+    // Spin only while unlocked-state contention has no queued waiter.
+    cmp     w2, #2
+    b.eq    5f
+    mov     w0, #0x20
+3:
+    yield
+    ldr     w2, [x16]
+    cmp     w2, #2
+    b.eq    5f
+    cbnz    w2, 4f
+
+    mov     w1, wzr
+    mov     w3, #1
+    casa    w1, w3, [x16]
+    cbz     w1, 8f
+    mov     w2, w1
+    cmp     w2, #2
+    b.eq    5f
+
+4:
+    subs    w0, w0, #1
+    b.ne    3b
+
+5:
+    cmp     w2, #2
+    b.eq    6f
+    mov     w1, #1
+    mov     w3, #2
+    cas     w1, w3, [x16]
+    cbnz    w1, 6f
+    b       7f
+
+6:
+    mov     x0, x16
+    mov     w1, #FUTEX_WAIT_PRIVATE
+    mov     w2, #2
+    mov     x3, xzr
+    mov     w8, #__NR_futex
+    svc     #0
+
+7:
+    mov     w1, wzr
+    mov     w3, #2
+    casa    w1, w3, [x16]
+    cbz     w1, 8f
+    mov     w2, w1
+    b       5b
+
+8:
+    ldr     x8, [sp, #16]
+    ldp     x0, x3, [sp], #32
+    br      x17
+
+#endif
 
     .section    .note.GNU-stack,"",@progbits
