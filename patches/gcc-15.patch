@@ -1,8 +1,8 @@
 diff --git a/gcc/common/config/i386/cpuinfo.h b/gcc/common/config/i386/cpuinfo.h
-index e7e575c79d4..3df2fdfc339 100644
+index 164c6b6dc91..86989632c66 100644
 --- a/gcc/common/config/i386/cpuinfo.h
 +++ b/gcc/common/config/i386/cpuinfo.h
-@@ -765,6 +765,12 @@ get_available_features (struct __processor_model *cpu_model,
+@@ -813,6 +813,12 @@ get_available_features (struct __processor_model *cpu_model,
  #define set_feature(f) \
    set_cpu_feature (cpu_model, cpu_features2, f)
  
@@ -16,7 +16,7 @@ index e7e575c79d4..3df2fdfc339 100644
      set_feature (FEATURE_CMOV);
    if (edx & bit_MMX)
 diff --git a/libstdc++-v3/include/bits/basic_string.h b/libstdc++-v3/include/bits/basic_string.h
-index c90bd099b63..5aa78e865e0 100644
+index 8c7b3a10b97..cd356e38298 100644
 --- a/libstdc++-v3/include/bits/basic_string.h
 +++ b/libstdc++-v3/include/bits/basic_string.h
 @@ -550,6 +550,12 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
@@ -70,18 +70,30 @@ index c90bd099b63..5aa78e865e0 100644
  #if __cplusplus >= 201103L
  #pragma GCC diagnostic push
  #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-@@ -1276,8 +1288,9 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
+@@ -1276,8 +1288,20 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
        size_type
        capacity() const _GLIBCXX_NOEXCEPT
        {
-+	size_type ac = _M_allocated_capacity;
- 	size_t __sz = _M_is_local() ? size_type(_S_local_capacity)
+-	size_t __sz = _M_is_local() ? size_type(_S_local_capacity)
 -				     : _M_allocated_capacity;
-+				     : ac;
++	size_t __sz;
++	// Keep the unconditional load in the runtime path so the compiler can
++	// generate a conditional move. The inactive union member must not be
++	// read during constant evaluation.
++#if __glibcxx_constexpr_string >= 201907L
++	if (std::__is_constant_evaluated())
++	  __sz = _M_is_local() ? size_type(_S_local_capacity)
++				       : _M_allocated_capacity;
++	else
++#endif
++	  {
++	    size_type __ac = _M_allocated_capacity;
++	    __sz = _M_is_local() ? size_type(_S_local_capacity) : __ac;
++	  }
  	if (__sz < _S_local_capacity || __sz > max_size ())
  	  __builtin_unreachable ();
  	return __sz;
-@@ -1519,6 +1532,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
+@@ -1519,6 +1543,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
         *  @return  Reference to this string.
         */
        template<typename _Tp>
@@ -89,7 +101,7 @@ index c90bd099b63..5aa78e865e0 100644
  	_GLIBCXX20_CONSTEXPR
  	_If_sv<_Tp, basic_string&>
  	operator+=(const _Tp& __svt)
-@@ -1688,6 +1702,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
+@@ -1688,6 +1713,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
         *  @return  Reference to this string.
         */
        template<typename _Tp>
@@ -97,7 +109,7 @@ index c90bd099b63..5aa78e865e0 100644
  	_GLIBCXX20_CONSTEXPR
          _If_sv<_Tp, basic_string&>
          append(const _Tp& __svt)
-@@ -1960,6 +1975,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
+@@ -1960,6 +1986,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
         *  @return  Reference to this string.
         */
        template<typename _Tp>
@@ -105,7 +117,7 @@ index c90bd099b63..5aa78e865e0 100644
  	_GLIBCXX20_CONSTEXPR
  	_If_sv<_Tp, basic_string&>
  	assign(const _Tp& __svt)
-@@ -2273,6 +2289,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
+@@ -2273,6 +2300,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
         *  @return  Reference to this string.
        */
        template<typename _Tp>
@@ -113,7 +125,7 @@ index c90bd099b63..5aa78e865e0 100644
  	_GLIBCXX20_CONSTEXPR
  	_If_sv<_Tp, basic_string&>
  	insert(size_type __pos, const _Tp& __svt)
-@@ -2750,6 +2767,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
+@@ -2750,6 +2778,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
         *  @return  Reference to this string.
        */
        template<typename _Tp>
@@ -121,7 +133,7 @@ index c90bd099b63..5aa78e865e0 100644
  	_GLIBCXX20_CONSTEXPR
  	_If_sv<_Tp, basic_string&>
  	replace(size_type __pos, size_type __n, const _Tp& __svt)
-@@ -2790,6 +2808,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
+@@ -2790,6 +2819,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
         *  @return  Reference to this string.
        */
        template<typename _Tp>
@@ -129,7 +141,7 @@ index c90bd099b63..5aa78e865e0 100644
  	_GLIBCXX20_CONSTEXPR
  	_If_sv<_Tp, basic_string&>
  	replace(const_iterator __i1, const_iterator __i2, const _Tp& __svt)
-@@ -2948,6 +2967,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
+@@ -2948,6 +2978,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
         *  @return  Index of start of first occurrence.
        */
        template<typename _Tp>
@@ -137,7 +149,7 @@ index c90bd099b63..5aa78e865e0 100644
  	_GLIBCXX_NODISCARD _GLIBCXX20_CONSTEXPR
  	_If_sv<_Tp, size_type>
  	find(const _Tp& __svt, size_type __pos = 0) const
-@@ -3014,6 +3034,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
+@@ -3014,6 +3045,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
         *  @return  Index of start of last occurrence.
        */
        template<typename _Tp>
@@ -145,7 +157,7 @@ index c90bd099b63..5aa78e865e0 100644
  	_GLIBCXX_NODISCARD _GLIBCXX20_CONSTEXPR
  	_If_sv<_Tp, size_type>
  	rfind(const _Tp& __svt, size_type __pos = npos) const
-@@ -3099,6 +3120,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
+@@ -3099,6 +3131,7 @@ _GLIBCXX_BEGIN_NAMESPACE_CXX11
         *  @return  Index of first occurrence.
        */
        template<typename _Tp>
@@ -237,7 +249,7 @@ index 54fc204a223..a103c3da8e2 100644
        return __ret;
      }
 diff --git a/libstdc++-v3/include/std/string_view b/libstdc++-v3/include/std/string_view
-index 842f6ad89af..d3ed2d5d940 100644
+index da3fb91ec84..8b95800eaf3 100644
 --- a/libstdc++-v3/include/std/string_view
 +++ b/libstdc++-v3/include/std/string_view
 @@ -578,6 +578,12 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
