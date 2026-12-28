@@ -207,7 +207,7 @@ inline char* utf16_surrogates_to_utf8(char* dst, char16_t a,
 }
 
 // Verify if the memory range contains valid UTF-8.
-// This function makes use of AVX-2 to accelerate.
+// This function makes use of AVX2 or NEON to accelerate when available.
 // If you want even more agressive optimizations then simdjson::validate_utf8
 // is the way to go.
 [[gnu::pure]] bool validate_utf8(const void* ptr, std::size_t size) noexcept;

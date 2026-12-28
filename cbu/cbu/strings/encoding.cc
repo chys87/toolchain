@@ -355,11 +355,99 @@ bool validate_utf8_avx2_bmi(const void* ptr, const void* endptr) noexcept {
 }
 #endif
 
+#if defined __ARM_NEON && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+inline uint64_t neon_utf8_movemask(uint8x16_t mask) noexcept {
+  // Each input byte is 0x00 or 0xff.  Shift right by 4 and narrow pairs of
+  // bytes so that each input lane becomes one nibble: 0x0 or 0xf.
+  return vget_lane_u64(
+      vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(mask), 4)), 0);
+}
+
+inline uint8x16_t neon_in_range_u8(uint8x16_t v, uint8_t lo,
+                                   uint8_t hi) noexcept {
+  return vcleq_u8(vsubq_u8(v, vdupq_n_u8(lo)),
+                  vdupq_n_u8(static_cast<uint8_t>(hi - lo)));
+}
+
+bool validate_utf8_neon(const void* ptr, const void* endptr) noexcept {
+  const uint8_t* s = static_cast<const uint8_t*>(ptr);
+  const uint8_t* end = static_cast<const uint8_t*>(endptr);
+
+  for (;;) {
+    if (s + 16 > end) return validate_utf8_fallback(s, end);
+    uint8x16_t v = vld1q_u8(s);
+
+    // Quickly skip if the chunk is all ASCII.
+    uint64_t mask_hi = neon_utf8_movemask(vcltzq_s8(vreinterpretq_s8_u8(v)));
+    if (mask_hi == 0) {
+      s += 16;
+      continue;
+    }
+
+    // leading 1: [0xc2, 0xdf]
+    uint64_t mask1 =
+        neon_utf8_movemask(neon_in_range_u8(v, 0xc2, 0xdf));
+    // leading 2: [0xe0, 0xef]
+    uint64_t mask2 = neon_utf8_movemask(
+        vceqq_u8(vandq_u8(v, vdupq_n_u8(0xf0)), vdupq_n_u8(0xe0)));
+    // leading 3: [0xf0, 0xf4]
+    uint64_t mask3 =
+        neon_utf8_movemask(neon_in_range_u8(v, 0xf0, 0xf4));
+    // following: [0x80, 0xbf]
+    uint64_t maskf =
+        neon_utf8_movemask(neon_in_range_u8(v, 0x80, 0xbf));
+
+    // Each mask has a nibble (0x0 or 0xf) per lane, so advancing one lane
+    // corresponds to shifting by four bits.
+    uint64_t bad_mask = (mask1 | mask2 | mask3 | maskf) ^ mask_hi;
+
+    // Correct number of following bytes.
+    bad_mask |= (((mask1 | mask2 | mask3) << 4) |
+                 ((mask2 | mask3) << 8) | (mask3 << 12)) ^ maskf;
+
+    // Check for overlong UTF-8 encoding and UTF-16 surrogates.
+    // mask1: Nothing to take special care of
+
+    // mask2:
+    // E0       A0..BF (excluding 80..9F)
+    // ED       80..9F (excluding A0..BF)
+    uint64_t e0 = neon_utf8_movemask(vceqq_u8(v, vdupq_n_u8(0xe0)));
+    uint64_t ed = neon_utf8_movemask(vceqq_u8(v, vdupq_n_u8(0xed)));
+    uint64_t x80_9f =
+        neon_utf8_movemask(neon_in_range_u8(v, 0x80, 0x9f));
+    uint64_t a0_bf = maskf ^ x80_9f;
+    bad_mask |= ((e0 << 4) & x80_9f) | ((ed << 4) & a0_bf);
+
+    // mask3:
+    // F0       90..BF (excluding 80..8F)
+    // F4       80..8F (excluding 90..BF)
+    uint64_t f0 = neon_utf8_movemask(vceqq_u8(v, vdupq_n_u8(0xf0)));
+    uint64_t f4 = neon_utf8_movemask(vceqq_u8(v, vdupq_n_u8(0xf4)));
+    uint64_t x80_8f =
+        neon_utf8_movemask(neon_in_range_u8(v, 0x80, 0x8f));
+    uint64_t x90_bf = maskf ^ x80_8f;
+    bad_mask |= ((f0 << 4) & x80_8f) | ((f4 << 4) & x90_bf);
+
+    if (bad_mask) return false;
+
+    // If a character spans the end of the 16-byte chunk, advance fewer bytes
+    // so that it is verified again in the next iteration.
+    uint64_t crossing =
+        (mask1 & 0xf000'0000'0000'0000ull) |
+        (mask2 & 0xff00'0000'0000'0000ull) |
+        (mask3 & 0xfff0'0000'0000'0000ull);
+    s += ctz(crossing) / 4;
+  }
+}
+#endif
+
 }  // namespace
 
 bool validate_utf8(const void* ptr, size_t size) noexcept {
 #if defined __AVX2__ && defined __BMI__
   return validate_utf8_avx2_bmi(ptr, static_cast<const char*>(ptr) + size);
+#elif defined __ARM_NEON && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  return validate_utf8_neon(ptr, static_cast<const char*>(ptr) + size);
 #else
   return validate_utf8_fallback(ptr, static_cast<const char*>(ptr) + size);
 #endif
