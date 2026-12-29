@@ -27,6 +27,9 @@
  */
 
 #include "escape.h"
+
+#include <sys/mman.h>
+
 #include <gtest/gtest.h>
 
 #include "cbu/strings/str_builder.h"
@@ -98,6 +101,37 @@ TEST(EscapeTest, AlignmentTest) {
       }
     }
   }
+}
+
+TEST(EscapeTest, PageBoundary) {
+  constexpr std::size_t kPageSize = 4096;
+  char* mapping = static_cast<char*>(
+      mmap(nullptr, kPageSize * 2, PROT_READ | PROT_WRITE,
+           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  ASSERT_NE(MAP_FAILED, mapping);
+  ASSERT_EQ(0, mprotect(mapping + kPageSize, kPageSize, PROT_NONE));
+
+  alignas(32) char safe[64];
+  for (std::size_t len = 1; len <= sizeof(safe); ++len) {
+    char* src = mapping + kPageSize - len;
+    for (std::size_t i = 0; i < len; ++i) {
+      src[i] = (i % 5 == 0) ? static_cast<char>(i & 31)
+                            : static_cast<char>('a' + i % 26);
+    }
+    memcpy(safe, src, len);
+
+    std::string_view page_sv(src, len);
+    std::string_view safe_sv(safe, len);
+    EXPECT_EQ(escape_string(page_sv), escape_string(safe_sv)) << "len=" << len;
+    EXPECT_EQ(escape_string<EscapeStyle::JSON>(page_sv),
+              escape_string<EscapeStyle::JSON>(safe_sv))
+        << "len=" << len;
+    EXPECT_EQ(escape_string<EscapeStyle::JSON_STRICT>(page_sv),
+              escape_string<EscapeStyle::JSON_STRICT>(safe_sv))
+        << "len=" << len;
+  }
+
+  EXPECT_EQ(0, munmap(mapping, kPageSize * 2));
 }
 
 std::string unescape(std::string_view s) {

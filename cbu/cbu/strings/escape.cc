@@ -36,12 +36,15 @@
 #endif
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 
+#include "cbu/common/arch.h"
 #include "cbu/common/bit.h"
 #include "cbu/common/hint.h"
 #include "cbu/common/stdhack.h"
 #include "cbu/strings/encoding.h"
+#include "cbu/strings/faststr.h"
 #include "cbu/strings/hex.h"
 
 namespace cbu {
@@ -124,18 +127,16 @@ template <EscapeStyle style>
     bmsk = bzhi(bmsk, until);
   }
   for (std::uint32_t offset : set_bits(bmsk)) {
-    CBU_NAIVE_LOOP
-    while (from < offset) {
-      *w++ = *s++;
-      ++from;
+    if (from < offset) {
+      w = copy_le32nz(w, s, offset - from);
+      s += offset - from;
+      from = offset;
     }
     w = escape_char<style>(w, *s++);
     ++from;
   }
-  CBU_NAIVE_LOOP
-  while (from < until) {
-    *w++ = *s++;
-    ++from;
+  if (from < until) {
+    w = copy_le32nz(w, s, until - from);
   }
   return w;
 }
@@ -166,18 +167,17 @@ template <EscapeStyle style>
     bmsk = bzhi(bmsk, until);
   }
   for (uint32_t offset : set_bits(bmsk & 0x1111'1111'1111'1111ull)) {
-    CBU_NAIVE_LOOP
-    while (from != offset) {
-      *w++ = *s++;
-      from += 4;
+    if (from < offset) {
+      std::uint32_t len = (offset - from) >> 2;
+      w = copy_le16nz(w, s, len);
+      s += len;
+      from = offset;
     }
     w = escape_char<style>(w, *s++);
     from += 4;
   }
-  CBU_NAIVE_LOOP
-  while (from != until) {
-    *w++ = *s++;
-    from += 4;
+  if (from < until) {
+    w = copy_le16nz(w, s, (until - from) >> 2);
   }
   return w;
 }
@@ -187,29 +187,9 @@ template <EscapeStyle style>
 
 template <EscapeStyle style>
 char* EscapeImpl<style>::raw(char* w, const char* s, std::size_t n) noexcept {
-#if defined __AVX2__ && !CBU_ADDRESS_SANITIZER
-  if (n == 0) {
-    return w;
-  }
-
-  std::size_t misalign = std::uintptr_t(s) & 31;
-  s = (const char*)(std::uintptr_t(s) & -32);
-  n += misalign;
-  {
-    __m256i chars = *(const __m256i*)s;
-    __m256i msk = get_encoding_mask<style>(chars);
-    std::uint32_t bmsk = _mm256_movemask_epi8(msk);
-    w = encode_by_mask<style>(w, s, bmsk, misalign,
-                              std::min<std::uint32_t>(32, n));
-  }
-  s += 32;
-  if (n <= 32) {
-    return w;
-  }
-  n -= 32;
-
+#if defined __AVX2__
   while (n >= 32) {
-    __m256i chars = *(const __m256i*)s;
+    __m256i chars = *(const __m256i_u*)s;
     __m256i msk = get_encoding_mask<style>(chars);
     if (_mm256_testz_si256(msk, msk)) {
       *(__m256i_u*)w = chars;
@@ -224,30 +204,14 @@ char* EscapeImpl<style>::raw(char* w, const char* s, std::size_t n) noexcept {
   }
 
   if (n) {
-    __m256i chars = *(const __m256i*)s;
+    __m256i chars = load_unaligned_si256(s, n);
     __m256i msk = get_encoding_mask<style>(chars);
     std::uint32_t bmsk = _mm256_movemask_epi8(msk);
     w = encode_by_mask<style>(w, s, bmsk, 0, n);
   }
   return w;
 #endif // __AVX2__
-#if defined __ARM_NEON && !CBU_ADDRESS_SANITIZER
-  if (n == 0) return w;
-
-  std::size_t misalign = std::uintptr_t(s) & 15;
-  s = (const char*)(std::uintptr_t(s) & -16);
-  n += misalign;
-  {
-    uint8x16_t chars = vld1q_u8(reinterpret_cast<const uint8_t*>(s));
-    uint8x16_t msk = get_encoding_mask<style>(chars);
-    std::uint64_t bmsk = uint64x1_t(vshrn_n_u16(uint16x8_t(msk), 4))[0];
-    w = encode_by_mask<style>(w, s, bmsk, misalign,
-                              std::min<std::uint32_t>(16, n));
-  }
-  s += 16;
-  if (n <= 16) return w;
-  n -= 16;
-
+#if defined __ARM_NEON
   while (n >= 16) {
     uint8x16_t chars = vld1q_u8(reinterpret_cast<const uint8_t*>(s));
     uint8x16_t msk = get_encoding_mask<style>(chars);
@@ -264,7 +228,7 @@ char* EscapeImpl<style>::raw(char* w, const char* s, std::size_t n) noexcept {
   }
 
   if (n) {
-    uint8x16_t chars = vld1q_u8(reinterpret_cast<const uint8_t*>(s));
+    uint8x16_t chars = neon_load_unaligned_u8(s, n);
     uint8x16_t msk = get_encoding_mask<style>(chars);
     std::uint64_t bmsk = uint64x1_t(vshrn_n_u16(uint16x8_t(msk), 4))[0];
     w = encode_by_mask<style>(w, s, bmsk, 0, n);
@@ -350,8 +314,8 @@ CopyUntilBackslashResult copy_until_backslash(char* dst, const char* src,
       dst += 32;
     } else {
       unsigned off = ctz(_mm256_movemask_epi8(mask));
-      CBU_NAIVE_LOOP
-      for (unsigned i = off; i; --i) *dst++ = *src++;
+      dst = copy_le32(dst, src, off);
+      src += off;
       return {false, *src, dst, src};
     }
   }
@@ -366,8 +330,9 @@ CopyUntilBackslashResult copy_until_backslash(char* dst, const char* src,
       dst += 16;
     } else {
       unsigned off4 = std::countr_zero(mask4);
-      CBU_NAIVE_LOOP
-      for (unsigned i = off4; i; i -= 4) *dst++ = *src++;
+      unsigned off = off4 >> 2;
+      dst = copy_le16(dst, src, off);
+      src += off;
       return {false, *src, dst, src};
     }
   }

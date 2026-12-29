@@ -1,6 +1,6 @@
 /*
  * cbu - chys's basic utilities
- * Copyright (c) 2019-2025, chys <admin@CHYS.INFO>
+ * Copyright (c) 2019-2026, chys <admin@CHYS.INFO>
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -157,6 +157,72 @@ inline constexpr C* memdrop8(C* s, std::uint64_t v) noexcept {
   return memdrop(s, v);
 }
 
+// n must be in [1, 16].
+[[gnu::always_inline]] inline char* copy_le16nz(
+    char* w, const char* s, std::size_t n) noexcept {
+#if defined __AVX512VL__ && defined __AVX512BW__
+  __mmask16 mask = __mmask16((1 << n) - 1);
+  __m128i v = _mm_maskz_loadu_epi8(mask, s);
+  _mm_mask_storeu_epi8(w, mask, v);
+#else
+  if (n > 8) {
+    std::uint64_t v0 = mempick8(s);
+    std::uint64_t v1 = mempick8(s + n - 8);
+    memdrop8(w, v0);
+    memdrop8(w + n - 8, v1);
+  } else if (n >= 4) {
+    std::uint32_t v0 = mempick4(s);
+    std::uint32_t v1 = mempick4(s + n - 4);
+    memdrop4(w, v0);
+    memdrop4(w + n - 4, v1);
+  } else {
+    char v0 = s[0];
+    char v1 = s[n >> 1];
+    char v2 = s[n - 1];
+    w[0] = v0;
+    w[n >> 1] = v1;
+    w[n - 1] = v2;
+  }
+#endif
+  return w + n;
+}
+
+[[gnu::always_inline]] inline char* copy_le16(
+    char* w, const char* s, std::size_t n) noexcept {
+  if (n == 0) return w;
+  return copy_le16nz(w, s, n);
+}
+
+// n must be in [1, 32].
+[[gnu::always_inline]] inline char* copy_le32nz(
+    char* w, const char* s, std::size_t n) noexcept {
+#if defined __AVX512VL__ && defined __AVX512BW__
+  __mmask32 mask = __mmask32((1ul << n) - 1);
+  __m256i v = _mm256_maskz_loadu_epi8(mask, s);
+  _mm256_mask_storeu_epi8(w, mask, v);
+  return w + n;
+#else
+  if (n > 16) {
+    std::uint64_t v0 = mempick8(s);
+    std::uint64_t v1 = mempick8(s + 8);
+    std::uint64_t v2 = mempick8(s + n - 16);
+    std::uint64_t v3 = mempick8(s + n - 8);
+    memdrop8(w, v0);
+    memdrop8(w + 8, v1);
+    memdrop8(w + n - 16, v2);
+    memdrop8(w + n - 8, v3);
+  } else {
+    copy_le16nz(w, s, n);
+  }
+  return w + n;
+#endif
+}
+
+[[gnu::always_inline]] inline char* copy_le32(
+    char* w, const char* s, std::size_t n) noexcept {
+  if (n == 0) return w;
+  return copy_le32nz(w, s, n);
+}
 
 // For C++, define memory operations that return the proper types
 template <Raw_trivial_type_or_void T, Raw_trivial_type_or_void S>

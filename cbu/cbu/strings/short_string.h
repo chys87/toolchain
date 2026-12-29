@@ -43,6 +43,7 @@
 #include <utility>
 
 #include "cbu/common/tags.h"  // IWYU pragma: export
+#include "cbu/strings/faststr.h"
 #include "cbu/strings/zstring_view.h"
 
 namespace cbu {
@@ -136,8 +137,14 @@ class basic_short_string {
         *copy_end = '\0';
       }
     } else {
-      // memcpy is fine, but copy_n uses memmove
-      std::memcpy(s_, rhs.data(), rhs.length());
+      if constexpr (MaxLen <= 16) {
+        copy_le16(s_, rhs.data(), rhs.length());
+      } else if constexpr (MaxLen <= 32) {
+        copy_le32(s_, rhs.data(), rhs.length());
+      } else {
+        // memcpy is fine, but copy_n uses memmove
+        std::memcpy(s_, rhs.data(), rhs.length());
+      }
       if constexpr (Z) {
         s_[rhs.length()] = '\0';
       }
