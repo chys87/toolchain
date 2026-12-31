@@ -359,6 +359,10 @@ ifeq "$(LTO)" "1"
  EXTRA_CFLAGS += -flto=thin
  EXTRA_CXXFLAGS += -flto=thin
  EXTRA_LDFLAGS += -flto=thin -Wl,--thinlto-cache-dir=$(BUILDDIR)/thinlto-cache
+ ifeq "$(SYMBOL_SECTIONS)" "0"
+  # ThinLTO provides symbol-level sections, so --gc-sections alone enables an extra global DCE pass.
+  EXTRA_LDFLAGS += -Wl,--gc-sections
+ endif
  $(EGM.mkdirp $(BUILDDIR)/thinlto-cache)
  endif
 else ifneq "$(SYMBOL_SECTIONS)" "0"
